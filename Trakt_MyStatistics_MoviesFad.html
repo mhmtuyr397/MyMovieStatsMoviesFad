@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+<meta charset="UTF-8">
+<title>Trakt Movie Analytics</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+
+body{
+background:#0d0d0d;
+color:white;
+font-family:Arial;
+padding:20px;
+}
+
+input{
+padding:8px;
+margin:5px;
+width:260px;
+}
+
+button{
+padding:10px;
+font-size:16px;
+margin:10px 0;
+}
+
+.card{
+background:#1b1b1b;
+padding:15px;
+margin:15px 0;
+border-radius:10px;
+}
+
+h2{margin-top:40px}
+
+</style>
+
+</head>
+
+<body>
+
+<h1>Trakt Movie Statistics</h1>
+
+Client ID<br>
+<input id="client"><br>
+
+Username<br>
+<input id="user"><br>
+
+<button onclick="analyze()">Analyze</button>
+
+<div id="summary"></div>
+
+<h2>Movies Per Year (watch history)</h2>
+<canvas id="yearChart"></canvas>
+
+<h2>Unique Movies by Release Year</h2>
+<canvas id="releaseChart"></canvas>
+
+<h2>Top Genres</h2>
+<div id="genres"></div>
+
+<h2>Top 100 Most Watched Movies</h2>
+<div id="topMovies"></div>
+
+<h2>Top Actors & Directors (Top 100 Movies)</h2>
+<div id="people"></div>
+
+<script>
+
+async function analyze(){
+
+const client=document.getElementById("client").value
+const user=document.getElementById("user").value
+
+// WATCHED MOVIES
+
+const watchedRes=await fetch(
+`https://api.trakt.tv/users/${user}/watched/movies`,
+{
+headers:{
+"Content-Type":"application/json",
+"trakt-api-version":"2",
+"trakt-api-key":client
+}
+})
+
+const watched=await watchedRes.json()
+
+const uniqueMovies=watched.length
+
+let totalPlays=0
+let genres={}
+let releaseYears={}
+let moviePlays={}
+let movieMap={}
+
+watched.forEach(item=>{
+
+const m=item.movie
+const plays=item.plays || 1
+
+totalPlays+=plays
+
+moviePlays[m.ids.trakt]=plays
+movieMap[m.ids.trakt]=m
+
+releaseYears[m.year]=(releaseYears[m.year]||0)+1
+
+if(m.genres){
+m.genres.forEach(g=>{
+genres[g]=(genres[g]||0)+1
+})
+}
+
+})
+
+document.getElementById("summary").innerHTML=
+`<div class="card">
+Total Plays: ${totalPlays}<br>
+Unique Movies: ${uniqueMovies}
+</div>`
+
+
+// TOP MOVIES
+
+const sortedMovies=Object.entries(moviePlays)
+.sort((a,b)=>b[1]-a[1])
+.slice(0,100)
+
+let movieHTML="<div class='card'>"
+
+sortedMovies.forEach(x=>{
+const m=movieMap[x[0]]
+movieHTML+=`${m.title} (${x[1]})<br>`
+})
+
+movieHTML+="</div>"
+document.getElementById("topMovies").innerHTML=movieHTML
+
+
+// GENRES
+
+const sortedGenres=Object.entries(genres).sort((a,b)=>b[1]-a[1])
+
+let ghtml="<div class='card'>"
+
+sortedGenres.forEach(g=>{
+ghtml+=`${g[0]} (${g[1]})<br>`
+})
+
+ghtml+="</div>"
+document.getElementById("genres").innerHTML=ghtml
+
+
+drawChart("releaseChart",releaseYears)
+
+
+// WATCH HISTORY (movies per year)
+
+let history=[]
+let page=1
+
+while(true){
+
+let r=await fetch(
+`https://api.trakt.tv/users/${user}/history/movies?page=${page}&limit=100`,
+{
+headers:{
+"Content-Type":"application/json",
+"trakt-api-version":"2",
+"trakt-api-key":client
+}
+})
+
+let d=await r.json()
+
+if(d.length===0) break
+
+history=history.concat(d)
+page++
+
+}
+
+let years={}
+
+history.forEach(entry=>{
+
+let y=new Date(entry.watched_at).getFullYear()
+
+years[y]=(years[y]||0)+1
+
+})
+
+drawChart("yearChart",years)
+
+
+// ACTORS / DIRECTORS
+
+let actorFilms={}
+let directorFilms={}
+
+await Promise.all(
+
+sortedMovies.map(async m=>{
+
+let movie=movieMap[m[0]]
+
+try{
+
+let res=await fetch(
+`https://api.trakt.tv/movies/${movie.ids.slug}/people`,
+{
+headers:{
+"Content-Type":"application/json",
+"trakt-api-version":"2",
+"trakt-api-key":client
+}
+})
+
+let data=await res.json()
+
+if(data.cast){
+
+data.cast.forEach(a=>{
+
+let name=a.person.name
+
+if(!actorFilms[name]) actorFilms[name]=new Set()
+
+actorFilms[name].add(movie.ids.trakt)
+
+})
+
+}
+
+if(data.crew && data.crew.directing){
+
+data.crew.directing.forEach(d=>{
+
+let name=d.person.name
+
+if(!directorFilms[name]) directorFilms[name]=new Set()
+
+directorFilms[name].add(movie.ids.trakt)
+
+})
+
+}
+
+}catch(e){}
+
+})
+
+)
+
+let topActors=Object.entries(actorFilms)
+.map(x=>[x[0],x[1].size])
+.sort((a,b)=>b[1]-a[1])
+.slice(0,30)
+
+let topDirectors=Object.entries(directorFilms)
+.map(x=>[x[0],x[1].size])
+.sort((a,b)=>b[1]-a[1])
+.slice(0,30)
+
+let phtml="<div class='card'><h3>Actors</h3>"
+
+topActors.forEach(a=>{
+phtml+=`${a[0]} (${a[1]})<br>`
+})
+
+phtml+="<h3>Directors</h3>"
+
+topDirectors.forEach(d=>{
+phtml+=`${d[0]} (${d[1]})<br>`
+})
+
+phtml+="</div>"
+
+document.getElementById("people").innerHTML=phtml
+
+}
+
+function drawChart(id,data){
+
+new Chart(document.getElementById(id),{
+
+type:"bar",
+
+data:{
+labels:Object.keys(data),
+datasets:[{data:Object.values(data)}]
+}
+
+})
+
+}
+
+</script>
+
+</body>
+</html>
